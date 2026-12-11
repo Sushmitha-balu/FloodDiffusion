@@ -1,0 +1,17 @@
+# Runtime dependencies for the FloodDiffusion service (tested on a Colab T4 High-RAM runtime).
+# torch is preinstalled on Colab; install it yourself elsewhere.
+transformers>=4.50,<5
+diffusers
+lightning
+omegaconf
+ftfy
+huggingface_hub
+numpy
+fastapi
+uvicorn
+pydantic
+nest_asyncio
+requests
+# tests
+pytest
+httpx

@@ -1,0 +1,189 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>FloodDiffusion: Text-to-Motion as a Service</title>
+<style>
+ body{font-family:sans-serif;margin:0;background:#fafafa;color:#222}
+ .wrap{max-width:900px;margin:0 auto;padding:12px}
+ h2{margin:0 0 8px;font-size:20px}
+ .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+ input[type=text]{flex:1;min-width:220px;padding:9px;font-size:16px;border:1px solid #bbb;border-radius:6px}
+ button{padding:8px 13px;border:0;border-radius:6px;background:#e8501a;color:#fff;font-size:15px;cursor:pointer}
+ button.p{background:#e8e8e8;color:#222;font-size:13px}
+ button:disabled{opacity:.5}
+ #status{font-size:14px;color:#555;margin:6px 0;min-height:20px}
+ #box{position:relative;width:100%;height:500px;border-radius:8px;overflow:hidden;background:#e9edf2}
+ #label{position:absolute;left:12px;top:10px;font-weight:bold;font-size:17px;color:#222;pointer-events:none}
+ #hint{position:absolute;left:12px;bottom:8px;font-size:12px;color:#667;pointer-events:none}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head><body><div class="wrap">
+<h2>FloodDiffusion: Text-to-Motion as a Service</h2>
+<div class="row">
+ <input id="prompt" type="text" value="a person walks forward" placeholder="Describe a motion and press Enter">
+ <select id="secs"><option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option></select> sec
+ <button id="go">Generate</button>
+</div>
+<div class="row" id="presets"></div>
+<div id="status"></div>
+<div id="box"><div id="label"></div><div id="hint">drag to orbit, scroll to zoom</div></div>
+<script>
+const FACE=1;
+const PRESETS=["a person walks forward","a person jumps up and down","a person waves with the right hand","a person walks and then sits down","a person runs forward","a person dances"];
+const box=document.getElementById("box"),labEl=document.getElementById("label");
+let setData=function(){};
+if(typeof THREE==="undefined"){
+  box.innerHTML="<p style='padding:20px'>3D library failed to load (cdnjs blocked).</p>";
+}else{ init(); }
+
+function init(){
+ const scene=new THREE.Scene();
+ scene.background=new THREE.Color(0xe9edf2);
+ scene.fog=new THREE.Fog(0xe9edf2,8,30);
+ const W=box.clientWidth||860,H=box.clientHeight||500;
+ const renderer=new THREE.WebGLRenderer({antialias:true});
+ renderer.setSize(W,H); renderer.shadowMap.enabled=true;
+ renderer.outputEncoding=THREE.sRGBEncoding;
+ box.appendChild(renderer.domElement);
+ const el=renderer.domElement; el.style.cursor="grab";
+ const camera=new THREE.PerspectiveCamera(45,W/H,0.1,100);
+
+ scene.add(new THREE.HemisphereLight(0xffffff,0x8899aa,0.9));
+ const sun=new THREE.DirectionalLight(0xffffff,0.85);
+ sun.castShadow=true; sun.shadow.mapSize.set(1024,1024);
+ const sc=sun.shadow.camera; sc.left=-3;sc.right=3;sc.top=3;sc.bottom=-3;sc.near=0.5;sc.far=20;
+ scene.add(sun); scene.add(sun.target);
+
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(400,400),new THREE.MeshStandardMaterial({color:0xdfe5ec}));
+ floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; scene.add(floor);
+ const grid=new THREE.GridHelper(400,400,0x9aa5b1,0xc3ccd6); grid.position.y=0.002; scene.add(grid);
+
+ const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:0.65,metalness:0.03});
+ const SHIRT=mat(0x3b82f6),PANTS=mat(0x374151),SKIN=mat(0xf1c27d),SHOE=mat(0x111827);
+ const HAIR=new THREE.MeshStandardMaterial({color:0x2b1d14,roughness:0.9,side:THREE.DoubleSide});
+ const WHITE=mat(0xffffff),DARK=mat(0x1b1b1b),NOSE=mat(0xe3b184),MOUTH=mat(0xa8484a);
+
+ const limbs=[
+  [1,4,.088,.064,PANTS],[4,7,.064,.05,PANTS],[7,10,.052,.042,SHOE],
+  [2,5,.088,.064,PANTS],[5,8,.064,.05,PANTS],[8,11,.052,.042,SHOE],
+  [16,18,.054,.044,SHIRT],[18,20,.043,.035,SKIN],
+  [17,19,.054,.044,SHIRT],[19,21,.043,.035,SKIN],
+  [9,13,.055,.055,SHIRT],[13,16,.055,.055,SHIRT],[9,14,.055,.055,SHIRT],[14,17,.055,.055,SHIRT],
+  [12,15,.042,.042,SKIN]];
+ const balls=[[1,.088,PANTS],[2,.088,PANTS],[4,.064,PANTS],[5,.064,PANTS],[7,.052,SHOE],[8,.052,SHOE],
+  [10,.042,SHOE],[11,.042,SHOE],[16,.058,SHIRT],[17,.058,SHIRT],[18,.044,SKIN],[19,.044,SKIN],
+  [20,.047,SKIN],[21,.047,SKIN]];
+
+ const sphG=new THREE.SphereGeometry(1,20,14),boxG=new THREE.BoxGeometry(1,1,1);
+ const body=new THREE.Group(); scene.add(body);
+ function mk(g,m){const o=new THREE.Mesh(g,m);o.castShadow=true;body.add(o);return o}
+ const limbM=limbs.map(l=>mk(new THREE.CylinderGeometry(l[3],l[2],1,16),l[4]));
+ const ballM=balls.map(b=>{const o=mk(sphG,b[2]);o.scale.setScalar(b[1]);return o});
+ const torso=mk(sphG,SHIRT),pelvis=mk(sphG,PANTS);
+
+ const headG=new THREE.Group(); body.add(headG);
+ function add(g,m,x,y,z,sx,sy,sz){const o=new THREE.Mesh(g,m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);o.castShadow=true;headG.add(o);return o}
+ add(sphG,SKIN,0,0,0,.095,.115,.1);
+ const hair=add(new THREE.SphereGeometry(1,24,16,0,Math.PI*2,0,Math.PI*0.55),HAIR,0,0.004,-0.004,.102,.122,.108);
+ hair.rotation.x=-0.5;
+ [-1,1].forEach(s=>{
+  add(sphG,WHITE,s*.036,.02,.087,.017,.014,.01);
+  add(sphG,DARK,s*.036,.02,.095,.008,.008,.006);
+  add(boxG,HAIR,s*.036,.047,.088,.03,.006,.006);
+  add(sphG,SKIN,s*.097,0,0,.01,.022,.018);
+ });
+ add(sphG,NOSE,0,-.012,.1,.013,.017,.014);
+ add(boxG,MOUTH,0,-.05,.088,.04,.006,.006);
+
+ const trailG=new THREE.BufferGeometry();
+ trailG.setAttribute("position",new THREE.BufferAttribute(new Float32Array(6),3));
+ const trail=new THREE.Line(trailG,new THREE.LineBasicMaterial({color:0x111111}));
+ trail.frustumCulled=false; scene.add(trail);
+
+ const UP=new THREE.Vector3(0,1,0),_d=new THREE.Vector3(),_m=new THREE.Matrix4();
+ function orient(obj,lat,up){
+  const u=up.clone().normalize();
+  const l=lat.clone().sub(u.clone().multiplyScalar(lat.dot(u))).normalize();
+  const f=new THREE.Vector3().crossVectors(l,u);
+  _m.makeBasis(l,u,f); obj.quaternion.setFromRotationMatrix(_m);
+ }
+ function pose(fr){
+  const P=fr.map(a=>new THREE.Vector3(a[0],a[1],a[2]));
+  limbs.forEach((l,i)=>{
+   const A=P[l[0]],B=P[l[1]]; _d.subVectors(B,A); const len=_d.length()||1e-4;
+   const m=limbM[i];
+   m.position.addVectors(A,B).multiplyScalar(0.5);
+   m.scale.set(1,len,1);
+   m.quaternion.setFromUnitVectors(UP,_d.normalize());
+  });
+  balls.forEach((b,i)=>ballM[i].position.copy(P[b[0]]));
+  const upT=new THREE.Vector3().subVectors(P[12],P[0]); const L=upT.length();
+  const latT=new THREE.Vector3().subVectors(P[16],P[17]).multiplyScalar(FACE);
+  torso.position.addVectors(P[0],P[12]).multiplyScalar(0.5);
+  torso.scale.set(0.155,L*0.54,0.095); orient(torso,latT,upT);
+  const latP=new THREE.Vector3().subVectors(P[1],P[2]).multiplyScalar(FACE);
+  pelvis.position.copy(P[0]).addScaledVector(upT.clone().normalize(),0.02);
+  pelvis.scale.set(0.15,0.1,0.1); orient(pelvis,latP,upT);
+  const upH=new THREE.Vector3().subVectors(P[15],P[12]);
+  headG.position.copy(P[15]).addScaledVector(upH.clone().normalize(),0.075);
+  orient(headG,latT,upH);
+ }
+ function heading(fr){
+  const lx=(fr[16][0]-fr[17][0])*FACE,lz=(fr[16][2]-fr[17][2])*FACE;
+  return Math.atan2(-lz,lx);
+ }
+
+ let D=null,FPS=20,t0=performance.now(),yaw=0.7,pitch=0.28,dist=4.0,drag=false,lx=0,ly=0;
+ el.addEventListener("pointerdown",e=>{drag=true;lx=e.clientX;ly=e.clientY;el.setPointerCapture(e.pointerId);el.style.cursor="grabbing"});
+ el.addEventListener("pointerup",()=>{drag=false;el.style.cursor="grab"});
+ el.addEventListener("pointermove",e=>{
+  if(!drag)return;
+  yaw-=(e.clientX-lx)*0.008; pitch=Math.max(0.02,Math.min(1.4,pitch+(e.clientY-ly)*0.008));
+  lx=e.clientX; ly=e.clientY;
+ });
+ el.addEventListener("wheel",e=>{e.preventDefault();dist=Math.max(1.8,Math.min(9,dist+e.deltaY*0.004))},{passive:false});
+
+ setData=function(joints,fps){
+  D=joints; FPS=fps||20; t0=performance.now();
+  yaw=heading(joints[0])+0.5;
+  const arr=new Float32Array(joints.length*3);
+  joints.forEach((fr,i)=>{arr[3*i]=fr[0][0];arr[3*i+1]=0.01;arr[3*i+2]=fr[0][2]});
+  trailG.setAttribute("position",new THREE.BufferAttribute(arr,3));
+ };
+
+ function loop(now){
+  requestAnimationFrame(loop);
+  let cx=0,cz=0;
+  if(D){
+   const f=Math.floor((now-t0)/1000*FPS)%D.length;
+   pose(D[f]); cx=D[f][0][0]; cz=D[f][0][2];
+   trailG.setDrawRange(0,f+1); body.visible=true;
+  }else{ body.visible=false; }
+  sun.position.set(cx+3,6,cz+2); sun.target.position.set(cx,0,cz);
+  camera.position.set(cx+dist*Math.sin(yaw)*Math.cos(pitch),0.9+dist*Math.sin(pitch),cz+dist*Math.cos(yaw)*Math.cos(pitch));
+  camera.lookAt(cx,0.9,cz);
+  renderer.render(scene,camera);
+ }
+ requestAnimationFrame(loop);
+}
+
+const statusEl=document.getElementById("status"),go=document.getElementById("go"),inp=document.getElementById("prompt");
+async function generate(){
+ const prompt=inp.value.trim(); if(!prompt)return;
+ go.disabled=true; statusEl.textContent="Sending prompt to the cloud API...";
+ try{
+  const r=await fetch("generate",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({prompt:prompt,seconds:parseFloat(document.getElementById("secs").value)})});
+  if(!r.ok)throw new Error("Server error "+r.status);
+  const d=await r.json();
+  setData(d.joints,d.fps); labEl.textContent='"'+prompt+'"';
+  statusEl.textContent=d.shape[0]+" frames generated in "+d.seconds+"s by the cloud API";
+ }catch(e){statusEl.textContent="Error: "+e.message}
+ go.disabled=false;
+}
+go.onclick=generate;
+inp.addEventListener("keydown",e=>{if(e.key==="Enter")generate()});
+PRESETS.forEach(p=>{const b=document.createElement("button");b.className="p";b.textContent=p;
+ b.onclick=()=>{inp.value=p;generate()};document.getElementById("presets").appendChild(b)});
+
+// Wait for the user to click Generate or choose a preset.
+statusEl.textContent="Enter a motion prompt and click Generate to begin.";
+</script></div></body></html>

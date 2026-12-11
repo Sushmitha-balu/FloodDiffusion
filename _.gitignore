@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+*.mp4
+*.log
+cloudflared
+.env
+.cache/
+.DS_Store
+~$*
+.pytest_cache/
+__MACOSX/
